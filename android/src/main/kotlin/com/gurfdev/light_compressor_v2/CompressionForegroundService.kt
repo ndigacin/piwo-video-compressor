@@ -117,6 +117,24 @@ class CompressionForegroundService : Service() {
         private var promoted = false
         private var stopRequested = false
 
+        // PV2 PATCH (Piwo 2026-12-20): the app holds the service for a whole post (conversion, upload, creation), so
+        // the process stays alive while the person is elsewhere. While held, the compression's own stop() at its end
+        // keeps the service (only the bar is reset); pv2Release() stops it. See PV2_PATCH.md.
+        @Volatile private var held = false
+
+        /** Holds the service for a post in progress (starts it when not running). */
+        fun pv2Hold(context: Context, title: String, text: String) {
+            held = true
+            start(context, title, text)
+        }
+
+        /** The post is done (or failed / cancelled): the service may stop. */
+        fun pv2Release(context: Context) {
+            if (!held) return
+            held = false
+            stop(context)
+        }
+
         /** Starts the foreground service with the given notification content. */
         fun start(context: Context, title: String, text: String) {
             synchronized(gate) { stopRequested = false }
@@ -170,6 +188,11 @@ class CompressionForegroundService : Service() {
          * `startForeground()` before `stopSelf()`.
          */
         fun stop(context: Context) {
+            if (held) {
+                // PV2 PATCH (2026-12-20): a held post continues (upload, creation): keep the service, reset the bar
+                lastPercent = -1
+                return
+            }
             val stopRunningService = synchronized(gate) {
                 if (promoted) {
                     // The next start() gets a fresh service that must promote

@@ -19,6 +19,7 @@ import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.CompressorUt
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.CompressorUtils.printException
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.CompressorUtils.remapDolbyVisionForDecoding
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.CompressorUtils.setOutputFileParameters
+import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.Pv2Speed
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.roundDimension
 import com.gurfdev.light_compressor_v2.lightcompressorlibrary.video.*
 import kotlinx.coroutines.Dispatchers
@@ -334,6 +335,10 @@ object Compressor {
         // requested, capturing the encoder's output format + buffered samples so
         // the muxer track is described correctly. Null keeps the cheap
         // passthrough copy.
+        // PV2 PATCH (2026-12-20): measurements of this conversion (Pv2Speed.lastInfo → the app's upload report)
+        com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.Pv2Speed.begin()
+        com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.Pv2Speed.put("fast", com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.Pv2Speed.enabled)
+        val audioStartMs = System.currentTimeMillis()
         val audioTranscode: AudioTranscodeResult? =
             if (!configuration.disableAudio && configuration.audioBitrate != null)
                 transcodeAudioToBuffer(
@@ -342,6 +347,9 @@ object Compressor {
                 )
             else null
         audioSpillFile = audioTranscode?.bufferFile
+        com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.Pv2Speed.put(
+            "audio", if (audioTranscode != null) "aac" else if (configuration.disableAudio) "none" else "copy")
+        com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.Pv2Speed.put("audioMs", System.currentTimeMillis() - audioStartMs)
 
         // Two-pass. Enabled only when requested AND a target size was
         // set AND it is reachable (a floor-bound pass 1 can't be improved by a
@@ -448,6 +456,8 @@ object Compressor {
             )
         }
 
+        com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.Pv2Speed.put("passes", passesUsed)
+        com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.Pv2Speed.finish(result.success)
         return@withContext result.copy(passesUsed = passesUsed)
 
         } finally {
@@ -600,6 +610,16 @@ object Compressor {
 
                     //Move to executing state
                     decoder.start()
+
+                    // PV2 PATCH (2026-12-20): which codecs, and the loop's own time
+                    Pv2Speed.put("encoder", Pv2Speed.describe(encoder))
+                    Pv2Speed.put("decoder", Pv2Speed.describe(decoder))
+                    Pv2Speed.put("size", "${newWidth}x$newHeight")
+                    Pv2Speed.put("bitrate", newBitrate)
+                    val loopStartMs = System.currentTimeMillis()
+                    var framesRendered = 0
+                    var lastProgressMs = 0L
+                    var lastProgress = -1f
 
                     while (!outputDone) {
                         if (!inputDone) {
@@ -806,25 +826,32 @@ object Compressor {
                                                         maxPresentationTimeUs = rebasedUs
                                                     }
 
+                                                    framesRendered++
                                                     val progress = (rebasedUs.toFloat() / duration.toFloat() * 100).coerceAtMost(99f)
                                                     val elapsedMs =
                                                         System.currentTimeMillis() - encodeStartMs
-                                                    val frac = progress / 100f
-                                                    // ETA only once there is enough signal; -1 = "not yet".
-                                                    val etaMs = if (frac > 0.01f) {
-                                                        (elapsedMs / frac - elapsedMs).toLong()
-                                                    } else {
-                                                        -1L
-                                                    }
-                                                    compressionProgressListener.onProgressChanged(
-                                                        id,
-                                                        ProgressInfo(
-                                                            progress,
-                                                            outputBytes,
-                                                            etaMs,
-                                                            elapsedMs,
+                                                    // PV2 PATCH (2026-12-20): at most 4 updates a second (or each 1 %), not
+                                                    // one per frame — each update is a message through the app's main thread
+                                                    if (elapsedMs - lastProgressMs >= 250L || progress - lastProgress >= 1f) {
+                                                        lastProgressMs = elapsedMs
+                                                        lastProgress = progress
+                                                        val frac = progress / 100f
+                                                        // ETA only once there is enough signal; -1 = "not yet".
+                                                        val etaMs = if (frac > 0.01f) {
+                                                            (elapsedMs / frac - elapsedMs).toLong()
+                                                        } else {
+                                                            -1L
+                                                        }
+                                                        compressionProgressListener.onProgressChanged(
+                                                            id,
+                                                            ProgressInfo(
+                                                                progress,
+                                                                outputBytes,
+                                                                etaMs,
+                                                                elapsedMs,
+                                                            )
                                                         )
-                                                    )
+                                                    }
 
                                                     inputSurface.swapBuffers()
                                                 }
@@ -842,6 +869,10 @@ object Compressor {
                             }
                         }
                     }
+                    val loopMs = System.currentTimeMillis() - loopStartMs
+                    Pv2Speed.put("videoMs", loopMs)
+                    Pv2Speed.put("frames", framesRendered)
+                    if (loopMs > 0) Pv2Speed.put("fps", Math.round(framesRendered * 10000.0 / loopMs) / 10.0)
 
                 } catch (exception: Exception) {
                     printException(exception)
@@ -881,6 +912,7 @@ object Compressor {
                     }
                 }
 
+                Pv2Speed.put("finishMs", System.currentTimeMillis() - encodeStartMs)
                 extractor.release()
                 if (muxerStarted) {
                     try { mediaMuxer.stop() } catch (e: Exception) { printException(e) }
@@ -1282,6 +1314,22 @@ object Compressor {
         // The encoder must match the codec chosen for the output format (AVC/HEVC).
         val mime = outputFormat.getString(MediaFormat.KEY_MIME) ?: MIME_TYPE
 
+        // PV2 PATCH (2026-12-20) Attempt 0: the same, asking the hardware encoder to run as fast as it can (no playback
+        // pacing). Refused → Attempt 1 exactly as before.
+        Pv2Speed.fastCopy(outputFormat)?.let { fast ->
+            try {
+                encoder = MediaCodec.createEncoderByType(mime)
+                encoder!!.configure(fast, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                Pv2Speed.put("encoderFast", true)
+                return encoder!!
+            } catch (e: Exception) {
+                Log.w("Compressor", "Encoder refused the speed keys, configuring without: ${e.message}")
+                try { encoder?.release() } catch (ignored: Exception) {}
+                encoder = null
+            }
+        }
+        Pv2Speed.put("encoderFast", false)
+
         // Attempt 1: Default configuration (Hardware, Profile, CBR mode)
         try {
             encoder = MediaCodec.createEncoderByType(mime)
@@ -1394,8 +1442,23 @@ object Compressor {
         }
         remapDolbyVisionForDecoding(inputFormat)
 
-        val decoder = MediaCodec.createDecoderByType(inputFormat.getString(MediaFormat.KEY_MIME)!!)
+        var decoder = MediaCodec.createDecoderByType(inputFormat.getString(MediaFormat.KEY_MIME)!!)
         //}
+
+        // PV2 PATCH (2026-12-20): the decoder too, as fast as it can (no playback pacing); refused → as before
+        val fast = Pv2Speed.fastCopy(inputFormat)
+        if (fast != null) {
+            try {
+                decoder.configure(fast, outputSurface.getSurface(), null, 0)
+                Pv2Speed.put("decoderFast", true)
+                return decoder
+            } catch (e: Exception) {
+                Log.w("Compressor", "Decoder refused the speed keys, configuring without: ${e.message}")
+                try { decoder.release() } catch (ignored: Exception) {}
+                decoder = MediaCodec.createDecoderByType(inputFormat.getString(MediaFormat.KEY_MIME)!!)
+            }
+        }
+        Pv2Speed.put("decoderFast", false)
 
         try {
             decoder.configure(inputFormat, outputSurface.getSurface(), null, 0)

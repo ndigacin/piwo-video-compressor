@@ -1,5 +1,6 @@
 import Flutter
 import Photos
+import UIKit
 
 /// Flutter plugin that bridges the `LightCompressor` Swift library to Dart.
 public class SwiftLightCompressorPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
@@ -75,8 +76,33 @@ public class SwiftLightCompressorPlugin: NSObject, FlutterPlugin, FlutterStreamH
                     if let value = value { result(value) } else { result(FlutterError(code: "REMUX_FAILED", message: error, details: nil)) }
                 }
             }
+        // PV2 PATCH (Piwo 2026-12-20): a post in progress asks iOS for background time (the system's own limit, about
+        // 30 s), so a short video still finishes when the app is left; see PV2_PATCH.md
+        case "pv2HoldStart":
+            DispatchQueue.main.async {
+                if self.holdTask == .invalid {
+                    self.holdTask = UIApplication.shared.beginBackgroundTask(withName: "piwo-posting") { [weak self] in
+                        self?.endHold()
+                    }
+                }
+                result(true)
+            }
+        case "pv2HoldStop":
+            DispatchQueue.main.async {
+                self.endHold()
+                result(true)
+            }
         default:
             result(FlutterMethodNotImplemented)
+        }
+    }
+
+    // PV2 PATCH (2026-12-20): the background time held for a post in progress
+    private var holdTask: UIBackgroundTaskIdentifier = .invalid
+    private func endHold() {
+        if holdTask != .invalid {
+            UIApplication.shared.endBackgroundTask(holdTask)
+            holdTask = .invalid
         }
     }
 

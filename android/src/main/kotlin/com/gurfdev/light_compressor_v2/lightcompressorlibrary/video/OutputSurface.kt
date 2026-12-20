@@ -2,6 +2,8 @@ package com.gurfdev.light_compressor_v2.lightcompressorlibrary.video
 
 import android.graphics.SurfaceTexture
 import android.graphics.SurfaceTexture.OnFrameAvailableListener
+import android.os.Handler
+import android.os.HandlerThread
 import android.view.Surface
 
 class OutputSurface(
@@ -15,6 +17,10 @@ class OutputSurface(
     private val mFrameSyncObject = Object()
     private var mFrameAvailable = false
     private var mTextureRender: TextureRenderer? = null
+    // PV2 PATCH (Piwo 2026-12-20): the "frame ready" signal on its own thread. Without a handler, SurfaceTexture delivers
+    // it on the APP'S MAIN THREAD (the conversion thread has no Looper), so every frame of a conversion waited behind
+    // the app's own work. See PV2_PATCH.md.
+    private var mFrameThread: HandlerThread? = null
 
     /**
      * Creates an OutputSurface using the current EGL context. This Surface will be
@@ -39,7 +45,17 @@ class OutputSurface(
             // causes the native finalizer to run.
             mSurfaceTexture = SurfaceTexture(it.getTextureId())
             mSurfaceTexture?.let { surfaceTexture ->
-                surfaceTexture.setOnFrameAvailableListener(this)
+                val thread = try {
+                    HandlerThread("pv2-frames").also { it.start() }
+                } catch (e: Exception) {
+                    null
+                }
+                mFrameThread = thread
+                if (thread != null) {
+                    surfaceTexture.setOnFrameAvailableListener(this, Handler(thread.looper))
+                } else {
+                    surfaceTexture.setOnFrameAvailableListener(this) // the library's own way (main thread)
+                }
                 mSurface = Surface(mSurfaceTexture)
             }
         }
@@ -50,6 +66,9 @@ class OutputSurface(
      */
     fun release() {
         mSurface?.release()
+        try { mSurfaceTexture?.setOnFrameAvailableListener(null) } catch (ignored: Exception) {}
+        try { mFrameThread?.quitSafely() } catch (ignored: Exception) {}
+        mFrameThread = null
 
         mTextureRender = null
         mSurface = null
@@ -100,9 +119,8 @@ class OutputSurface(
 
     override fun onFrameAvailable(p0: SurfaceTexture?) {
         synchronized(mFrameSyncObject) {
-            if (mFrameAvailable) {
-                throw RuntimeException("mFrameAvailable already set, frame could be dropped")
-            }
+            // PV2 PATCH (2026-12-20): never throw here — on the frame thread an exception would end the app; a frame
+            // signalled twice is simply latched once (the render loop releases one frame at a time).
             mFrameAvailable = true
             mFrameSyncObject.notifyAll()
         }

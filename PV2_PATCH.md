@@ -30,6 +30,25 @@ Decoders on some Android phones refused High L4.1/L5.0 files (MediaCodecVideoRen
 Why: a video the phone cannot convert (10-bit HDR or HEVC its decoder refuses) is uploaded as recorded and converted
 on the server. Only the part the member chose is sent, and nothing has to be decoded to cut it.
 
+### Speed, measurements, posting in the background (tag v1.11.0-pv2.2, 2026-12-20)
+
+Nic: "a 3-minute video takes 3 minutes to post" (Galaxy A07: 177 s for a 180 s HEVC recording, 118 s for a 186 s H.264
+one; the upload took 3 s). Causes found in the library: the hardware codecs were configured for PLAYBACK (no priority /
+operating rate: MediaTek codecs then run at the video's own pace), every frame waited for a "frame ready" signal that
+went through the app's MAIN thread, and every frame sent a progress message through the main thread.
+
+| File | Change |
+|---|---|
+| `android/.../utils/Pv2Speed.kt` | NEW. `fastCopy(format)`: KEY_PRIORITY = 1 (not real time) + KEY_OPERATING_RATE = 1000 (Android 10+). `describe(codec)`: name + hardware. The last conversion's measurements (`lastInfo()`). `enabled` (the app can switch speed off). |
+| `android/.../compressor/Compressor.kt` | `prepareEncoder`: Attempt 0 = the same format + the speed keys; refused → the library's own chain unchanged. `prepareDecoder`: the same (speed keys first, refused → as before). Progress at most every 250 ms / 1 % (was every frame). Measurements: audio mode + time, codecs, loop time, frames, fps, passes. |
+| `android/.../video/OutputSurface.kt` | The SurfaceTexture's frame signal on its own HandlerThread (was the main thread: the conversion thread has no Looper). `onFrameAvailable` never throws (on that thread it would end the app). |
+| `android/.../CompressionForegroundService.kt` | `pv2Hold` / `pv2Release`: the app holds the service for a whole post (conversion, upload, creation); while held, the compression's own `stop()` keeps it. |
+| `android/.../LightCompressorPlugin.kt` | Methods `pv2HoldStart`, `pv2HoldStop`, `pv2LastEncodeInfo`; `pv2SetEncoderOverrides` takes `fast` (default true). |
+| `ios/.../SwiftLightCompressorPlugin.swift` | `pv2HoldStart` / `pv2HoldStop`: `UIApplication.beginBackgroundTask` for a post in progress (iOS gives ~30 s). |
+
+The app calls these on the `light_compressor` channel directly (no Dart API change): the plain library answers
+MissingPluginException and the app goes on as before.
+
 The library's own fallback chain is unchanged (Compressor.prepareEncoder: as asked → VBR → no profile/level → software encoders).
 When a fallback drops the profile, the output can come out High. The app checks every output (profile, level, size, bitrate, playable)
 and retries with safer settings. The library is never trusted alone.

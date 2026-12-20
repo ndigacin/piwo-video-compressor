@@ -111,8 +111,32 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
                     bitrateMode = call.argument<Int>("bitrateMode")
                     iFrameIntervalSeconds = call.argument<Int>("iFrameIntervalSeconds")
                 }
+                // PV2 PATCH (Piwo 2026-12-20): fast = false turns the speed keys off (default on); see PV2_PATCH.md
+                com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.Pv2Speed.enabled = call.argument<Boolean>("fast") ?: true
                 result.success(true)
             }
+            // PV2 PATCH (Piwo 2026-12-20): hold the foreground service for a whole post; see PV2_PATCH.md
+            "pv2HoldStart" -> {
+                try {
+                    CompressionForegroundService.pv2Hold(
+                        applicationContext,
+                        call.argument<String>("title") ?: "",
+                        call.argument<String>("text") ?: "",
+                    )
+                    result.success(true)
+                } catch (e: Exception) {
+                    // e.g. Android refusing a foreground start from the background: the post simply goes on without it
+                    result.success(false)
+                }
+            }
+            "pv2HoldStop" -> {
+                try { CompressionForegroundService.pv2Release(applicationContext) } catch (ignored: Exception) {}
+                result.success(true)
+            }
+            // PV2 PATCH (Piwo 2026-12-20): the last conversion's measurements (codecs, hardware, times); see PV2_PATCH.md
+            "pv2LastEncodeInfo" -> result.success(
+                com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.Pv2Speed.lastInfo()
+            )
             // PV2 PATCH (Piwo 2026-12-02): cut a part without re-encoding (videos the phone cannot convert); see PV2_PATCH.md
             "pv2RemuxTrim" -> {
                 val src: String? = call.argument("path")
