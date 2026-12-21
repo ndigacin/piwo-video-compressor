@@ -101,3 +101,14 @@ and the uploader would not start without the project key (which the app could no
 
 The app also checks every cut's sound against the source before uploading (`pv2CutKeepsSound`); a refused cut is converted on
 the phone to the 720p master instead.
+
+### Sound with a negative first time (2026-12-21, tag v1.11.0-pv2.5)
+
+A07 quick check (build 155): the interleaved cut of pv2.4 still threw "no sound copied" on Nic's 204 MB recording. The
+first AAC frames of a phone recording carry a NEGATIVE time (the encoder's priming, from the file's edit list); the cut
+treated a negative time as "the end" of that track (the old cut did the same: an empty sound track). Such samples are now
+skipped and the copy goes on.
+
+| File | Change |
+|---|---|
+| `android/.../utils/Pv2RemuxTrim.kt` | a sample before the start (negative time) is skipped, never "the end". |

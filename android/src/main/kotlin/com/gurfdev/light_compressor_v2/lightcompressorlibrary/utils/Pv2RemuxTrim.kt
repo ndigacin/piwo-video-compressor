@@ -73,6 +73,13 @@ object Pv2RemuxTrim {
                 if (track < 0) break
                 val t = extractor.sampleTime
                 val isVideo = track == videoIn
+                // PV2 PATCH (2026-12-21, A07 quick check): a sample BEFORE the start is skipped, never "the end" — the
+                // first AAC frames of a phone recording carry a NEGATIVE time (the encoder's priming, from the file's
+                // edit list); treating that as the end stopped the sound at once ("no sound copied")
+                if (t < 0 && t != -1L) {
+                    extractor.advance()
+                    continue
+                }
                 if (t < 0 || t >= endUs) {
                     if (isVideo) videoDone = true else audioDone = true
                     if (isVideo && audioIn >= 0) extractor.unselectTrack(videoIn) else if (!isVideo) extractor.unselectTrack(audioIn)
