@@ -87,3 +87,17 @@ background, after a swipe-away, and continue from the last piece after the proce
 | `android/src/main/AndroidManifest.xml` | + `WAKE_LOCK`, `ACCESS_NETWORK_STATE`, `INTERNET`. |
 | `ios/.../Pv2Uploader.swift` | NEW. iOS background `URLSession` (`piwo.pv2.upload`, ≤ 4 per host): the pieces are cut to files at the start (`Application Support/pv2_uploads/<id>/part-N`), addresses from `keyParts` with `long: true` (6 h: the system may start a queued piece later), small requests also as background upload tasks, so everything continues while the app is suspended or closed by iOS. A user swipe-away cancels the session's transfers (iOS rule): `resume()` re-sends only the missing pieces. |
 | `ios/.../SwiftLightCompressorPlugin.swift` | The same six methods; `addApplicationDelegate` + `application(_:handleEventsForBackgroundURLSession:completionHandler:)`. |
+
+### Interleaved cut + optional project key (2026-12-21, tag v1.11.0-pv2.4)
+
+A07 tests: an Android cut of a source whose SOUND track comes first wrote an empty sound track (no codec, 0 channels);
+and the uploader would not start without the project key (which the app could not read).
+
+| File | Change |
+|---|---|
+| `android/.../utils/Pv2RemuxTrim.kt` | Rewritten: both tracks selected on ONE extractor, seek to the key frame before the start, samples written in TIME ORDER (`sampleTrackIndex`), a track unselected once past the end; throws "no sound copied" when the source has sound but none was written. |
+| `android/.../Pv2Uploader.kt` | The `apikey` header only when the app passes one (the server function does not need it). |
+| `ios/.../Pv2Uploader.swift` | The same. |
+
+The app also checks every cut's sound against the source before uploading (`pv2CutKeepsSound`); a refused cut is converted on
+the phone to the 720p master instead.

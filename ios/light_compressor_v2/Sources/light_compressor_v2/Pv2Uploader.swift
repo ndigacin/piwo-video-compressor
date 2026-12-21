@@ -258,7 +258,8 @@ final class Pv2Uploader: NSObject, URLSessionDataDelegate {
         var r = URLRequest(url: url)
         r.httpMethod = "POST"
         r.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        r.setValue(s["apikey"] as? String ?? "", forHTTPHeaderField: "apikey")
+        // the project key is optional (pv2-media's key actions need none); sent when the app had it
+        if let key = s["apikey"] as? String, !key.isEmpty { r.setValue(key, forHTTPHeaderField: "apikey") }
         let t = session.uploadTask(with: r, fromFile: f)
         t.taskDescription = "\(description)|\(f.lastPathComponent)"
         t.resume()

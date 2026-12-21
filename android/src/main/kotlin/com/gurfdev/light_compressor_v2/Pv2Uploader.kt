@@ -356,7 +356,9 @@ object Pv2Uploader {
             c.connectTimeout = 20000; c.readTimeout = 40000
             c.doOutput = true
             c.setRequestProperty("Content-Type", "application/json")
-            c.setRequestProperty("apikey", s.getString("apikey"))
+            // the project key is optional (pv2-media's key actions need none); sent when the app had it
+            val apikey = s.optString("apikey")
+            if (apikey.isNotEmpty()) c.setRequestProperty("apikey", apikey)
             val b = body.toString().toByteArray(Charsets.UTF_8)
             c.setFixedLengthStreamingMode(b.size)
             c.outputStream.use { it.write(b) }

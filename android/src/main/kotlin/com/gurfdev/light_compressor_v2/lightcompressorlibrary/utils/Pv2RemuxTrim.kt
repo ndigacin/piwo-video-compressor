@@ -58,30 +58,43 @@ object Pv2RemuxTrim {
             var buf = ByteBuffer.allocate(8 * 1024 * 1024)
             val info = MediaCodec.BufferInfo()
             var lastUs = firstUs
-            fun copy(inTrack: Int, outTrack: Int) {
-                extractor.selectTrack(inTrack)
-                extractor.seekTo(firstUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-                while (true) {
-                    val t = extractor.sampleTime
-                    if (t < 0 || t >= endUs) break
-                    val need = extractor.sampleSize
-                    if (need > buf.capacity()) buf = ByteBuffer.allocate(need.toInt() + 1024 * 1024)   // a huge 4K keyframe
-                    val size = extractor.readSampleData(buf, 0)
-                    if (size < 0) break
-                    if (t >= firstUs) {
-                        info.offset = 0
-                        info.size = size
-                        info.presentationTimeUs = t - firstUs
-                        info.flags = if ((extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
-                        mx.writeSampleData(outTrack, buf, info)
-                        if (t > lastUs) lastUs = t
-                    }
-                    extractor.advance()
+            // PV2 PATCH (2026-12-21, A07 tests): picture and sound are copied TOGETHER, in the order the file holds them
+            // (time-interleaved), as MediaMuxer expects. Copying the whole picture first and then the sound wrote an
+            // EMPTY sound track (no codec, 0 channels) for a source whose sound track comes first; the server then
+            // removed the post. The app also checks the cut's sound before any upload (pv2CutKeepsSound).
+            extractor.selectTrack(videoIn)
+            if (audioIn >= 0) extractor.selectTrack(audioIn)
+            extractor.seekTo(firstUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            var videoDone = false
+            var audioDone = audioIn < 0
+            var audioWritten = 0
+            while (!(videoDone && audioDone)) {
+                val track = extractor.sampleTrackIndex
+                if (track < 0) break
+                val t = extractor.sampleTime
+                val isVideo = track == videoIn
+                if (t < 0 || t >= endUs) {
+                    if (isVideo) videoDone = true else audioDone = true
+                    if (isVideo && audioIn >= 0) extractor.unselectTrack(videoIn) else if (!isVideo) extractor.unselectTrack(audioIn)
+                    if (videoDone && audioDone) break
+                    continue
                 }
-                extractor.unselectTrack(inTrack)
+                val need = extractor.sampleSize
+                if (need > buf.capacity()) buf = ByteBuffer.allocate(need.toInt() + 1024 * 1024)   // a huge 4K keyframe
+                val size = extractor.readSampleData(buf, 0)
+                if (size < 0) break
+                if (t >= firstUs) {
+                    info.offset = 0
+                    info.size = size
+                    info.presentationTimeUs = t - firstUs
+                    info.flags = if ((extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+                    mx.writeSampleData(if (isVideo) videoOut else audioOut, buf, info)
+                    if (!isVideo) audioWritten++
+                    if (t > lastUs) lastUs = t
+                }
+                extractor.advance()
             }
-            copy(videoIn, videoOut)
-            if (audioIn >= 0) copy(audioIn, audioOut)
+            if (audioIn >= 0 && audioWritten == 0) throw IllegalStateException("no sound copied")
             mx.stop()
             started = false
             mx.release()
