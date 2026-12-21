@@ -20,6 +20,8 @@ public class SwiftLightCompressorPlugin: NSObject, FlutterPlugin, FlutterStreamH
             binaryMessenger: registrar.messenger())
         let instance = SwiftLightCompressorPlugin()
         registrar.addMethodCallDelegate(instance, channel: channel)
+        // PV2 PATCH (Piwo 2026-12-21): iOS wakes the app for the background upload session's events (Pv2Uploader)
+        registrar.addApplicationDelegate(instance)
 
         let eventChannel = FlutterEventChannel(
             name: "compression/stream",
@@ -92,9 +94,45 @@ public class SwiftLightCompressorPlugin: NSObject, FlutterPlugin, FlutterStreamH
                 self.endHold()
                 result(true)
             }
+        // PV2 PATCH (Piwo 2026-12-21): the native resumable upload of a video original (Pv2Uploader); see PV2_PATCH.md
+        case "pv2UploadStart":
+            let args = call.arguments as? [String: Any] ?? [:]
+            DispatchQueue.global(qos: .userInitiated).async {
+                let ok = Pv2Uploader.shared.start(args)
+                DispatchQueue.main.async { result(ok) }
+            }
+        case "pv2UploadStatus":
+            DispatchQueue.global(qos: .utility).async {
+                let list = Pv2Uploader.shared.status()
+                DispatchQueue.main.async { result(list) }
+            }
+        case "pv2UploadNote":
+            let args = call.arguments as? [String: Any] ?? [:]
+            Pv2Uploader.shared.note(args["id"] as? String ?? "", args["notes"] as? [String: Any] ?? [:])
+            result(true)
+        case "pv2UploadCancel":
+            let args = call.arguments as? [String: Any] ?? [:]
+            Pv2Uploader.shared.cancel(args["id"] as? String ?? "")
+            result(true)
+        case "pv2UploadResume":
+            Pv2Uploader.shared.resume()
+            result(0)
+        case "pv2UploadForget":
+            let args = call.arguments as? [String: Any] ?? [:]
+            Pv2Uploader.shared.forget(args["id"] as? String ?? "")
+            result(true)
         default:
             result(FlutterMethodNotImplemented)
         }
+    }
+
+    // PV2 PATCH (Piwo 2026-12-21): iOS relaunched the app (in the background) for the upload session's events — the
+    // uploader records the finished pieces and sends the next ones, then tells iOS it is done.
+    public func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
+                            completionHandler: @escaping () -> Void) -> Bool {
+        guard identifier == Pv2Uploader.sessionId else { return false }
+        Pv2Uploader.shared.backgroundCompletion = completionHandler
+        return true
     }
 
     // PV2 PATCH (2026-12-20): the background time held for a post in progress

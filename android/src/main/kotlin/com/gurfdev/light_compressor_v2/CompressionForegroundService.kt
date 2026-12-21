@@ -73,6 +73,12 @@ class CompressionForegroundService : Service() {
         return START_NOT_STICKY
     }
 
+    // PV2 PATCH (Piwo 2026-12-21): swiped away from Recents — the service (and the upload) go on; noted in the report
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        try { Pv2Uploader.noteSwipe(this) } catch (ignored: Exception) {}
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         synchronized(gate) { promoted = false }
         super.onDestroy()
@@ -121,6 +127,21 @@ class CompressionForegroundService : Service() {
         // the process stays alive while the person is elsewhere. While held, the compression's own stop() at its end
         // keeps the service (only the bar is reset); pv2Release() stops it. See PV2_PATCH.md.
         @Volatile private var held = false
+        // PV2 PATCH (Piwo 2026-12-21): resumable uploads running natively (Pv2Uploader) also keep the service
+        @Volatile private var uploadHolds = 0
+
+        /** An upload started (on = true) or ended: the service stays while any upload runs. */
+        fun pv2UploadHold(context: Context, on: Boolean, title: String, text: String) {
+            val count = synchronized(gate) {
+                uploadHolds = if (on) uploadHolds + 1 else (uploadHolds - 1).coerceAtLeast(0)
+                uploadHolds
+            }
+            if (on) {
+                if (activeTitle == null) start(context, title.ifEmpty { DEFAULT_TITLE }, text)
+            } else if (count == 0 && !held) {
+                stop(context)
+            }
+        }
 
         /** Holds the service for a post in progress (starts it when not running). */
         fun pv2Hold(context: Context, title: String, text: String) {
@@ -188,8 +209,8 @@ class CompressionForegroundService : Service() {
          * `startForeground()` before `stopSelf()`.
          */
         fun stop(context: Context) {
-            if (held) {
-                // PV2 PATCH (2026-12-20): a held post continues (upload, creation): keep the service, reset the bar
+            if (held || uploadHolds > 0) {
+                // PV2 PATCH (2026-12-20/21): a held post or a running upload continues: keep the service, reset the bar
                 lastPercent = -1
                 return
             }

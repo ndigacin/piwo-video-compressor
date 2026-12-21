@@ -73,3 +73,17 @@ The frame rate uses the library's own `videoFps: 30` (downsample only).
 
 Take the new upstream version, copy it here, re-apply the lines marked `PV2 PATCH` (search for it), and run the compile check
 plus the upload test matrix. Do not change the version in pubspec.yaml, so the pin stays visible in the hosted ref.
+
+### Resumable background upload of a video original (added 2026-12-21, tag v1.11.0-pv2.3)
+
+Video system v2 (path A): the app uploads the ORIGINAL as recorded; the server converts it. The upload must go on in the
+background, after a swipe-away, and continue from the last piece after the process was killed.
+
+| File | Change |
+|---|---|
+| `android/.../Pv2Uploader.kt` | NEW. One JSON state file per upload (`filesDir/pv2_uploads/`), saved after every piece. A worker thread sends 5 MB pieces straight from the file (RandomAccessFile, fixed-length PUT) to addresses from pv2-media `keyParts`, several at a time (start 2, +1 while ≥ 15 % faster, up to 4; 1 below 1 Mbit/s; −1 after errors — values from the server), renews addresses before they expire, waits for a network, backs off (2…60 s), then `keyComplete` with the upload's report (pick → first byte, upload time, pieces, parallel, resumes, events). Partial wake lock + Wi-Fi lock while it runs. `resume()` restarts unfinished uploads at the next start (event `restart:p<first missing piece>:gap<s>`). Speaks only with the upload's one-time key; never logs it. |
+| `android/.../CompressionForegroundService.kt` | `pv2UploadHold(on)`: a running upload keeps the "Posting…" service (and its progress bar); `onTaskRemoved` notes a swipe-away in the report (the service and the upload go on). |
+| `android/.../LightCompressorPlugin.kt` | New methods `pv2UploadStart`, `pv2UploadStatus`, `pv2UploadNote`, `pv2UploadCancel`, `pv2UploadResume`, `pv2UploadForget` (off the main thread). |
+| `android/src/main/AndroidManifest.xml` | + `WAKE_LOCK`, `ACCESS_NETWORK_STATE`, `INTERNET`. |
+| `ios/.../Pv2Uploader.swift` | NEW. iOS background `URLSession` (`piwo.pv2.upload`, ≤ 4 per host): the pieces are cut to files at the start (`Application Support/pv2_uploads/<id>/part-N`), addresses from `keyParts` with `long: true` (6 h: the system may start a queued piece later), small requests also as background upload tasks, so everything continues while the app is suspended or closed by iOS. A user swipe-away cancels the session's transfers (iOS rule): `resume()` re-sends only the missing pieces. |
+| `ios/.../SwiftLightCompressorPlugin.swift` | The same six methods; `addApplicationDelegate` + `application(_:handleEventsForBackgroundURLSession:completionHandler:)`. |

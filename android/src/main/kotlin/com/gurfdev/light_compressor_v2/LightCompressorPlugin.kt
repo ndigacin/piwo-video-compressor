@@ -133,6 +133,27 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
                 try { CompressionForegroundService.pv2Release(applicationContext) } catch (ignored: Exception) {}
                 result.success(true)
             }
+            // PV2 PATCH (Piwo 2026-12-21): the native resumable upload of a video original (Pv2Uploader); see PV2_PATCH.md
+            "pv2UploadStart", "pv2UploadStatus", "pv2UploadNote", "pv2UploadCancel", "pv2UploadResume", "pv2UploadForget" -> {
+                val ctx = applicationContext
+                val main = Handler(Looper.getMainLooper())
+                Thread {
+                    val out: Any? = try {
+                        when (call.method) {
+                            "pv2UploadStart" -> Pv2Uploader.start(ctx, (call.arguments as? Map<*, *>)?.entries?.associate { "${it.key}" to it.value } ?: emptyMap())
+                            "pv2UploadStatus" -> Pv2Uploader.status(ctx)
+                            "pv2UploadNote" -> {
+                                val notes = (call.argument<Map<String, Any?>>("notes") ?: emptyMap())
+                                Pv2Uploader.note(ctx, call.argument<String>("id") ?: "", notes); true
+                            }
+                            "pv2UploadCancel" -> { Pv2Uploader.cancel(ctx, call.argument<String>("id") ?: ""); true }
+                            "pv2UploadResume" -> Pv2Uploader.resume(ctx)
+                            else -> { Pv2Uploader.forget(ctx, call.argument<String>("id") ?: ""); true }
+                        }
+                    } catch (e: Exception) { null }
+                    main.post { result.success(out) }
+                }.start()
+            }
             // PV2 PATCH (Piwo 2026-12-20): the last conversion's measurements (codecs, hardware, times); see PV2_PATCH.md
             "pv2LastEncodeInfo" -> result.success(
                 com.gurfdev.light_compressor_v2.lightcompressorlibrary.utils.Pv2Speed.lastInfo()
