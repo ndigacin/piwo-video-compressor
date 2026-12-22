@@ -74,6 +74,74 @@ object Pv2Uploader {
         if (ev.length() < 30) ev.put("$what@${(now() - t0) / 1000}")
     }
 
+    // ---- PV2 PATCH (2026-12-22, Nic: record the test cases): the phone's state in each upload's report --------------
+    // At the start (notes psStart / dsStart / netStart / idleStart / optOut / bucket) and every change during the upload
+    // (events ps:1 / ps:0 = battery saving on / off, ds:1 / ds:0 = Data Saver (Android's Low Data Mode), idle:1 / idle:0
+    // = the device's idle (Doze), net:wifi / net:cell / net:none). Read with the system's own calls; nothing personal.
+    private fun phoneState(ctx: Context): Map<String, String> {
+        val m = HashMap<String, String>()
+        try {
+            val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
+            m["ps"] = if (pm.isPowerSaveMode) "1" else "0"
+            if (Build.VERSION.SDK_INT >= 23) m["idle"] = if (pm.isDeviceIdleMode) "1" else "0"
+        } catch (ignored: Exception) {}
+        try {
+            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            if (Build.VERSION.SDK_INT >= 24) m["ds"] = if (cm.restrictBackgroundStatus == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED) "1" else "0"
+            m["net"] = if (Build.VERSION.SDK_INT >= 23) {
+                val caps = cm.getNetworkCapabilities(cm.activeNetwork)
+                when {
+                    caps == null -> "none"
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cell"
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "eth"
+                    else -> "other"
+                }
+            } else "unknown"
+        } catch (ignored: Exception) {}
+        return m
+    }
+
+    private val lastState = ConcurrentHashMap<String, Map<String, String>>()
+
+    /** For the app (HD or light copy): the same state, now. */
+    fun phoneStateOf(ctx: Context): Map<String, String> = phoneState(ctx)
+
+    /** The state at the start of an upload (or of its restart) into its notes. */
+    private fun noteStartState(ctx: Context, s: JSONObject) {
+        val st = phoneState(ctx)
+        lastState[s.optString("id")] = st
+        val n = s.optJSONObject("notes") ?: JSONObject().also { s.put("notes", it) }
+        if (!n.has("psStart")) {
+            st["ps"]?.let { n.put("psStart", it) }; st["ds"]?.let { n.put("dsStart", it) }
+            st["net"]?.let { n.put("netStart", it) }; st["idle"]?.let { n.put("idleStart", it) }
+            try {
+                val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
+                if (Build.VERSION.SDK_INT >= 23) n.put("optOut", if (pm.isIgnoringBatteryOptimizations(ctx.packageName)) "1" else "0")
+            } catch (ignored: Exception) {}
+            try {
+                if (Build.VERSION.SDK_INT >= 28) {
+                    val us = ctx.getSystemService(Context.USAGE_STATS_SERVICE) as android.app.usage.UsageStatsManager
+                    n.put("bucket", us.appStandbyBucket)
+                }
+            } catch (ignored: Exception) {}
+        }
+    }
+
+    /** Called in the worker's loop: every change of battery saving, Data Saver, idle or network becomes an event. */
+    private fun noteStateChanges(ctx: Context, s: JSONObject): Boolean {
+        val id = s.optString("id")
+        val st = phoneState(ctx)
+        val before = lastState[id] ?: emptyMap()
+        var changed = false
+        for (k in listOf("ps", "ds", "idle", "net")) {
+            val v = st[k] ?: continue
+            if (before[k] != null && before[k] != v) { event(s, "$k:$v"); changed = true }
+        }
+        lastState[id] = st
+        return changed
+    }
+
     private fun doneSet(s: JSONObject): MutableSet<Int> {
         val a = s.optJSONArray("done") ?: JSONArray()
         return (0 until a.length()).map { a.getInt(it) }.toMutableSet()
@@ -98,6 +166,7 @@ object Pv2Uploader {
         if (s.getLong("parts") <= 0 || s.getLong("partBytes") <= 0 || s.getLong("bytes") <= 0) return false
         s.put("status", "running"); s.put("done", JSONArray()); s.put("startedAt", now()); s.put("touchedAt", now())
         s.put("events", JSONArray()); s.put("resumes", 0); s.put("notes", JSONObject())
+        noteStartState(ctx, s)
         save(ctx, s)
         launch(ctx.applicationContext, s)
         return true
@@ -152,6 +221,10 @@ object Pv2Uploader {
             val firstMissing = (1..s.optInt("parts")).firstOrNull { it !in doneSet(s) } ?: 0
             event(s, "restart:p$firstMissing:gap$gap")
             s.put("resumes", s.optInt("resumes") + 1)
+            // PV2 PATCH (2026-12-22): the phone's state at the restart (battery saving, Data Saver, network)
+            val st = phoneState(ctx)
+            lastState[s.optString("id")] = st
+            event(s, "rs:ps${st["ps"] ?: "?"}ds${st["ds"] ?: "?"}${(st["net"] ?: "?").take(4)}")
             save(ctx, s)
             launch(ctx.applicationContext, s)
             n++
@@ -233,6 +306,8 @@ object Pv2Uploader {
                 s = load(ctx, job.id) ?: return
                 if (s.optString("status") != "running") return
                 if (now() - s.optLong("touchedAt", now()) > IDLE_LIMIT_MS) { finish(ctx, s, "expired", "idle 23 h"); return }
+                // PV2 PATCH (2026-12-22): battery saving / Data Saver / idle / network changes into the report
+                if (noteStateChanges(ctx, s)) save(ctx, s)
                 val done = doneSet(s)
                 val parts = s.getInt("parts")
                 val missing = (1..parts).filter { it !in done }
@@ -403,7 +478,11 @@ object Pv2Uploader {
         stats.put("parallelMax", maxPar); stats.put("kbps", s.optLong("kbps")); stats.put("resumes", s.optInt("resumes"))
         stats.put("platform", "android"); stats.put("native", true)
         val ev = s.optJSONArray("events")
-        if (ev != null && ev.length() > 0) stats.put("events", (0 until ev.length()).joinToString(",") { ev.getString(it) }.take(120))
+        if (ev != null && ev.length() > 0) {
+            // PV2 PATCH (2026-12-22): up to 3 × 120 characters (the server's limit per value): events, events2, events3
+            val all = (0 until ev.length()).joinToString(",") { ev.getString(it) }
+            all.chunked(120).take(3).forEachIndexed { i, part -> stats.put(if (i == 0) "events" else "events${i + 1}", part) }
+        }
         val notes = s.optJSONObject("notes")
         if (notes != null) for (k in notes.keys()) if (!stats.has(k)) stats.put(k, notes.get(k))
         val (code, j) = post(s, JSONObject().put("action", "keyComplete").put("path", s.getString("path")).put("uploadId", s.getString("uploadId"))

@@ -134,7 +134,7 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
                 result.success(true)
             }
             // PV2 PATCH (Piwo 2026-12-21): the native resumable upload of a video original (Pv2Uploader); see PV2_PATCH.md
-            "pv2UploadStart", "pv2UploadStatus", "pv2UploadNote", "pv2UploadCancel", "pv2UploadResume", "pv2UploadForget" -> {
+            "pv2UploadStart", "pv2UploadStatus", "pv2UploadNote", "pv2UploadCancel", "pv2UploadResume", "pv2UploadForget", "pv2PhoneState" -> {
                 val ctx = applicationContext
                 val main = Handler(Looper.getMainLooper())
                 Thread {
@@ -142,6 +142,8 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
                         when (call.method) {
                             "pv2UploadStart" -> Pv2Uploader.start(ctx, (call.arguments as? Map<*, *>)?.entries?.associate { "${it.key}" to it.value } ?: emptyMap())
                             "pv2UploadStatus" -> Pv2Uploader.status(ctx)
+                            // PV2 PATCH (2026-12-22): battery saving, Data Saver (Low Data Mode), idle, network — for the app
+                            "pv2PhoneState" -> Pv2Uploader.phoneStateOf(ctx)
                             "pv2UploadNote" -> {
                                 val notes = (call.argument<Map<String, Any?>>("notes") ?: emptyMap())
                                 Pv2Uploader.note(ctx, call.argument<String>("id") ?: "", notes); true

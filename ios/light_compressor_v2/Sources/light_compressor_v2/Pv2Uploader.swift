@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import UIKit
 
 /// PV2 PATCH (Piwo 2026-12-21, video system v2): the RESUMABLE UPLOAD of a video original through iOS's own background
@@ -33,6 +34,68 @@ final class Pv2Uploader: NSObject, URLSessionDataDelegate {
         c.timeoutIntervalForRequest = 120
         c.timeoutIntervalForResource = 23 * 3600
         session = URLSession(configuration: c, delegate: self, delegateQueue: nil)
+        // PV2 PATCH (2026-12-22, Nic: record the test cases): network type and Low Data Mode, Low Power Mode
+        monitor.pathUpdateHandler = { [weak self] p in self?.pathChanged(p) }
+        monitor.start(queue: DispatchQueue(label: "piwo.pv2.net"))
+        NotificationCenter.default.addObserver(forName: .NSProcessInfoPowerStateDidChange, object: nil, queue: nil) { [weak self] _ in
+            self?.q.async { self?.stateChanged() }
+        }
+    }
+
+    // MARK: - PV2 PATCH (2026-12-22): the phone's state in each upload's report
+    // Notes at the start: psStart (Low Power Mode), dsStart (Low Data Mode), netStart (wifi / cell / eth / none);
+    // events during the upload: ps:1 / ps:0, ds:1 / ds:0, net:wifi / net:cell / net:none (the same keys as Android).
+    private let monitor = NWPathMonitor()
+    private var netNow = "unknown"
+    private var lowDataNow = false
+    private var lastState: [String: [String: String]] = [:]
+
+    private func pathChanged(_ p: NWPath) {
+        let net: String
+        if p.status != .satisfied { net = "none" }
+        else if p.usesInterfaceType(.wifi) { net = "wifi" }
+        else if p.usesInterfaceType(.cellular) { net = "cell" }
+        else if p.usesInterfaceType(.wiredEthernet) { net = "eth" }
+        else { net = "other" }
+        var constrained = false
+        if #available(iOS 13.0, *) { constrained = p.isConstrained }
+        q.async {
+            self.netNow = net
+            self.lowDataNow = constrained
+            self.stateChanged()
+        }
+    }
+
+    /// For the app (HD or light copy), from any thread.
+    func phoneStateNow() -> [String: String] { return q.sync { phoneState() } }
+
+    func phoneState() -> [String: String] {
+        return ["ps": ProcessInfo.processInfo.isLowPowerModeEnabled ? "1" : "0", "ds": lowDataNow ? "1" : "0", "net": netNow]
+    }
+
+    /// On q: every change becomes an event in each running upload's report.
+    private func stateChanged() {
+        let st = phoneState()
+        for id in allIds() {
+            guard var s = load(id), (s["status"] as? String) == "running" else { continue }
+            let before = lastState[id] ?? [:]
+            var changed = false
+            for k in ["ps", "ds", "net"] {
+                if let v = st[k], let b = before[k], b != v { event(&s, "\(k):\(v)"); changed = true }
+            }
+            lastState[id] = st
+            if changed { save(s) }
+        }
+    }
+
+    private func noteStartState(_ s: inout [String: Any]) {
+        let st = phoneState()
+        if let id = s["id"] as? String { lastState[id] = st }
+        var n = s["notes"] as? [String: Any] ?? [:]
+        if n["psStart"] == nil {
+            n["psStart"] = st["ps"]; n["dsStart"] = st["ds"]; n["netStart"] = st["net"]
+        }
+        s["notes"] = n
     }
 
     // MARK: - saved state
@@ -98,6 +161,7 @@ final class Pv2Uploader: NSObject, URLSessionDataDelegate {
         s["events"] = [String](); s["resumes"] = NSNumber(value: 0); s["notes"] = [String: Any]()
         var ok = true
         q.sync {
+            noteStartState(&s)
             save(s)
             // the pieces are cut now (iOS may delete the picker's temporary file while the app is away)
             ok = cutParts(s)
@@ -175,6 +239,10 @@ final class Pv2Uploader: NSObject, URLSessionDataDelegate {
                             let gap = (self.nowMs() - self.int(s["touchedAt"])) / 1000
                             self.event(&s, "restart:p\(missing.first ?? 0):gap\(gap)")
                             s["resumes"] = NSNumber(value: self.int(s["resumes"]) + 1)
+                            // PV2 PATCH (2026-12-22): the phone's state at the restart
+                            let st = self.phoneState()
+                            self.lastState[id] = st
+                            self.event(&s, "rs:ps\(st["ps"] ?? "?")ds\(st["ds"] ?? "?")\(String((st["net"] ?? "?").prefix(4)))")
                             self.save(s)
                         }
                         self.pump(id)
@@ -242,7 +310,16 @@ final class Pv2Uploader: NSObject, URLSessionDataDelegate {
         if pickAt > 0 && first > 0 { stats["pickToStartMs"] = NSNumber(value: first - pickAt) }
         if first > 0 { stats["uploadMs"] = NSNumber(value: nowMs() - first) }
         let ev = s["events"] as? [String] ?? []
-        if !ev.isEmpty { stats["events"] = String(ev.joined(separator: ",").prefix(120)) }
+        if !ev.isEmpty {
+            // PV2 PATCH (2026-12-22): up to 3 × 120 characters (the server's limit per value): events, events2, events3
+            let all = Array(ev.joined(separator: ","))
+            var i = 0, k = 0
+            while i < all.count && k < 3 {
+                let part = String(all[i..<min(all.count, i + 120)])
+                stats[k == 0 ? "events" : "events\(k + 1)"] = part
+                i += 120; k += 1
+            }
+        }
         for (k, v) in (s["notes"] as? [String: Any] ?? [:]) where stats[k] == nil { stats[k] = v }
         let body: [String: Any] = ["action": "keyComplete", "path": s["path"] ?? "", "uploadId": s["uploadId"] ?? "", "key": s["key"] ?? "", "stats": stats]
         request(s, body, description: "done|\(id)")

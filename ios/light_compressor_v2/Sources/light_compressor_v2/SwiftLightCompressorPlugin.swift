@@ -106,6 +106,12 @@ public class SwiftLightCompressorPlugin: NSObject, FlutterPlugin, FlutterStreamH
                 let list = Pv2Uploader.shared.status()
                 DispatchQueue.main.async { result(list) }
             }
+        // PV2 PATCH (2026-12-22): Low Power Mode, Low Data Mode, network — for the app (HD or light copy)
+        case "pv2PhoneState":
+            DispatchQueue.global(qos: .utility).async {
+                let st = Pv2Uploader.shared.phoneStateNow()
+                DispatchQueue.main.async { result(st) }
+            }
         case "pv2UploadNote":
             let args = call.arguments as? [String: Any] ?? [:]
             Pv2Uploader.shared.note(args["id"] as? String ?? "", args["notes"] as? [String: Any] ?? [:])

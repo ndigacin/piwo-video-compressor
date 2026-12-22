@@ -112,3 +112,17 @@ skipped and the copy goes on.
 | File | Change |
 |---|---|
 | `android/.../utils/Pv2RemuxTrim.kt` | a sample before the start (negative time) is skipped, never "the end". |
+
+### The phone's state in each upload's report (2026-12-22, tag v1.11.0-pv2.6)
+
+Nic (A07 tests): every case must be readable from the server — background / foreground, battery saving, Low Data Mode
+and network changes.
+
+| File | Change |
+|---|---|
+| `android/.../Pv2Uploader.kt` | notes at the start: psStart (battery saving), dsStart (Data Saver = Android's Low Data Mode), netStart, idleStart (Doze), optOut (exempt from battery optimisation), bucket (app standby bucket); events during the upload: ps:1/0, ds:1/0, idle:1/0, net:wifi/cell/none; at a restart rs:ps…ds…net; events up to 3 × 120 characters (events, events2, events3). `phoneStateOf` for the app. |
+| `android/.../LightCompressorPlugin.kt` | new method `pv2PhoneState`. |
+| `ios/.../Pv2Uploader.swift` | the same keys: ps (Low Power Mode), ds (Low Data Mode, NWPath.isConstrained), net (NWPathMonitor); start notes, change events, restart event; events up to 3 × 120. `phoneStateNow` for the app. |
+| `ios/.../SwiftLightCompressorPlugin.swift` | new method `pv2PhoneState`. |
+
+The app adds bg / fg (its own lifecycle) through `pv2UploadNote` events.
