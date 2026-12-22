@@ -185,8 +185,9 @@ class CompressionForegroundService : Service() {
             val title = activeTitle ?: return
             val clamped = percent.coerceIn(0, 100)
             val newText = text ?: activeText
-            if (clamped == lastPercent && newText == activeText) return
+            // PV2 PATCH (2026-12-22): the notification shows no percentage — only a changed text is posted again
             lastPercent = clamped
+            if (newText == activeText) return
             if (newText != null) activeText = newText
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 ContextCompat.checkSelfPermission(
@@ -255,30 +256,18 @@ class CompressionForegroundService : Service() {
             text: String,
             percent: Int?,
         ): Notification {
+            // PV2 PATCH (2026-12-22, Nic: "no waiting visual"): only what Android requires for the background work —
+            // a quiet title ("Posting…"), no percentage, no bar, no timer, no Cancel, no sound. Removed with the service.
             val builder = NotificationCompat.Builder(context, CHANNEL_ID)
                 .setContentTitle(title)
-                .setContentText(text)
-                .setSmallIcon(android.R.drawable.stat_sys_download)
+                .setSmallIcon(android.R.drawable.stat_sys_upload)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
+                .setSilent(true)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
-                .setShowWhen(true)
-                .setWhen(if (startWhen > 0L) startWhen else System.currentTimeMillis())
-                .setUsesChronometer(true)
-                .addAction(
-                    android.R.drawable.ic_menu_close_clear_cancel,
-                    // System string, auto-localized by the OS (Cancel / Отмена / …).
-                    context.getString(android.R.string.cancel),
-                    cancelIntent(context),
-                )
+                .setShowWhen(false)
+            if (text.isNotEmpty() && text != DEFAULT_TEXT) builder.setContentText(text)
             openAppIntent(context)?.let { builder.setContentIntent(it) }
-            if (percent == null) {
-                builder.setProgress(0, 0, true)
-            } else {
-                val p = percent.coerceIn(0, 100)
-                builder.setProgress(100, p, false)
-                builder.setSubText("$p%")
-            }
             return builder.build()
         }
 

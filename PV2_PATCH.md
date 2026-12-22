@@ -126,3 +126,9 @@ and network changes.
 | `ios/.../SwiftLightCompressorPlugin.swift` | new method `pv2PhoneState`. |
 
 The app adds bg / fg (its own lifecycle) through `pv2UploadNote` events.
+
+## v1.11.0-pv2.7 (2026-12-22, Nic: "no waiting visual")
+
+| File | Change |
+|---|---|
+| `android/.../CompressionForegroundService.kt` | the ongoing notification is only what Android requires: a quiet title ("Posting…", set by the app), no progress bar, no percentage, no elapsed-time chronometer, no Cancel action, `setSilent(true)`; progress updates no longer repost it. Removed with the service when the work ends. |
