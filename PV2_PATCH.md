@@ -132,3 +132,10 @@ The app adds bg / fg (its own lifecycle) through `pv2UploadNote` events.
 | File | Change |
 |---|---|
 | `android/.../CompressionForegroundService.kt` | the ongoing notification is only what Android requires: a quiet title ("Posting…", set by the app), no progress bar, no percentage, no elapsed-time chronometer, no Cancel action, `setSilent(true)`; progress updates no longer repost it. Removed with the service when the work ends. |
+
+## v1.11.0-pv2.8 (2026-12-23, Nic: notifications)
+
+| File | Change |
+|---|---|
+| `android/.../LightCompressorPlugin.kt` | new method `pv2OpenNotifSettings`: Piwo's own notification settings page (Android 8+), else the app's settings page. |
+| `ios/.../SwiftLightCompressorPlugin.swift` | the same: `openNotificationSettingsURLString` (iOS 16+), else `openSettingsURLString`. |

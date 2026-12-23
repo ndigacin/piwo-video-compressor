@@ -133,6 +133,26 @@ class LightCompressorPlugin : FlutterPlugin, MethodCallHandler,
                 try { CompressionForegroundService.pv2Release(applicationContext) } catch (ignored: Exception) {}
                 result.success(true)
             }
+            // PV2 PATCH (2026-12-23, Nic): "Turn on" after the member refused — Piwo's own notification settings page (the
+            // app's settings page when the phone has no such page)
+            "pv2OpenNotifSettings" -> {
+                val ctx = applicationContext
+                val opened = try {
+                    val i = if (Build.VERSION.SDK_INT >= 26) {
+                        android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                            .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, ctx.packageName)
+                    } else {
+                        android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + ctx.packageName))
+                    }
+                    ctx.startActivity(i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)); true
+                } catch (e: Exception) {
+                    try {
+                        ctx.startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + ctx.packageName))
+                            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)); true
+                    } catch (e2: Exception) { false }
+                }
+                result.success(opened)
+            }
             // PV2 PATCH (Piwo 2026-12-21): the native resumable upload of a video original (Pv2Uploader); see PV2_PATCH.md
             "pv2UploadStart", "pv2UploadStatus", "pv2UploadNote", "pv2UploadCancel", "pv2UploadResume", "pv2UploadForget", "pv2PhoneState" -> {
                 val ctx = applicationContext

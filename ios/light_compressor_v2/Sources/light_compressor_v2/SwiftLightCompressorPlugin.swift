@@ -106,6 +106,18 @@ public class SwiftLightCompressorPlugin: NSObject, FlutterPlugin, FlutterStreamH
                 let list = Pv2Uploader.shared.status()
                 DispatchQueue.main.async { result(list) }
             }
+        // PV2 PATCH (2026-12-23, Nic): "Turn on" after the member refused — Piwo's notification settings (iOS 16+), else
+        // Piwo's settings page
+        case "pv2OpenNotifSettings":
+            DispatchQueue.main.async {
+                var s = UIApplication.openSettingsURLString
+                if #available(iOS 16.0, *) { s = UIApplication.openNotificationSettingsURLString }
+                if let url = URL(string: s), UIApplication.shared.canOpenURL(url) {
+                    UIApplication.shared.open(url, options: [:]) { ok in result(ok) }
+                } else {
+                    result(false)
+                }
+            }
         // PV2 PATCH (2026-12-22): Low Power Mode, Low Data Mode, network — for the app (HD or light copy)
         case "pv2PhoneState":
             DispatchQueue.global(qos: .utility).async {
